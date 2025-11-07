@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>九九 Bossモード自動進行</title>
+<style>
+body { font-family:"Noto Sans JP",sans-serif; background: linear-gradient(135deg,#cce5ff,#e6f7ff); margin:0; display:flex; justify-content:center; align-items:center; height:100vh; }
+.container { background:white; border-radius:16px; box-shadow:0 4px 20px rgba(0,0,0,0.1); text-align:center; padding:30px 40px; max-width:450px; width:90%; }
+h1 { color:#0077cc; margin-bottom:15px; }
+select,button,input { font-size:1.1em; padding:8px 10px; margin:5px; border-radius:8px; border:1px solid #ccc; transition:0.2s; }
+select:focus,input:focus{outline:none;border-color:#0077cc;box-shadow:0 0 5px rgba(0,119,204,0.3);}
+button{background:#0077cc;color:white;border:none;cursor:pointer;}
+button:hover{background:#005fa3;}
+#question{font-size:2em;margin:25px 0 10px;font-weight:bold;}
+#result{font-size:1.3em;height:1.5em;margin:15px;transition:color 0.3s;}
+#score,#savedScore,#bossSavedScore{margin-top:10px;font-weight:bold;color:#444;}
+.correct{color:#00aa44;animation:pop 0.3s ease;}
+.wrong{color:#ff3333;animation:shake 0.3s ease;}
+@keyframes pop{0%{transform:scale(1);}50%{transform:scale(1.2);}100%{transform:scale(1);}}
+@keyframes shake{0%,100%{transform:translateX(0);}25%{transform:translateX(-5px);}75%{transform:translateX(5px);}}
+</style>
+</head>
+<body>
+<div class="container">
+<h1>九九 Bossモード自動進行</h1>
+
+<div id="selectors">
+<select id="danSelect"></select>
+<select id="modeSelect">
+  <option value="up">登り</option>
+  <option value="down">下り</option>
+  <option value="random">ランダム</option>
+</select>
+<button id="startBtn">スタート</button>
+</div>
+
+<div id="question">段とモードを選んでスタート</div>
+<input type="number" id="answer" placeholder="答え">
+<div>
+<button id="checkBtn">答える</button>
+</div>
+
+<div id="result"></div>
+<div id="score">スコア: 0 / 0</div>
+<div id="savedScore">前回スコア: -</div>
+<div id="bossSavedScore">前回BOSSスコア: -</div>
+<div id="bossStatus" style="margin-top:10px;color:#aa0000;font-weight:bold;"></div>
+</div>
+
+<script>
+// 準備
+const danSelect=document.getElementById('danSelect');
+for(let i=1;i<=12;i++){ const opt=document.createElement('option'); opt.value=i; opt.textContent=`${i}のだん`; danSelect.appendChild(opt);}
+let dan=1,currentIndex=0,questions=[],score=0,total=0;
+let bossMode=false,bossQueue=[],bossIndex=0,bossScore=0,bossTotal=0;
+
+const q=document.getElementById('question');
+const ans=document.getElementById('answer');
+const result=document.getElementById('result');
+const scoreEl=document.getElementById('score');
+const savedScoreEl=document.getElementById('savedScore');
+const bossSavedScoreEl=document.getElementById('bossSavedScore');
+const bossStatusEl=document.getElementById('bossStatus');
+
+// IndexedDB
+let db;
+const request=indexedDB.open("KukuDB",1);
+request.onupgradeneeded=e=>{ db=e.target.result; 
+  db.createObjectStore("scores",{keyPath:"dan"}); 
+  db.createObjectStore("boss",{keyPath:"id"});
+};
+request.onsuccess=e=>{ db=e.target.result; loadSavedScore(); loadSavedBossScore(); };
+
+// 前回スコア読み込み
+function loadSavedScore(){
+  const transaction=db.transaction("scores","readonly");
+  const store=transaction.objectStore("scores");
+  const getReq=store.get(Number(danSelect.value));
+  getReq.onsuccess=()=>{ if(getReq.result) savedScoreEl.textContent=`前回スコア: ${getReq.result.score} / ${getReq.result.total}`; else savedScoreEl.textContent="前回スコア: -"; }
+}
+function loadSavedBossScore(){
+  const transaction=db.transaction("boss","readonly");
+  const store=transaction.objectStore("boss");
+  const getReq=store.get('boss');
+  getReq.onsuccess=()=>{ if(getReq.result) bossSavedScoreEl.textContent=`前回BOSSスコア: ${getReq.result.score} / ${getReq.result.total}`; else bossSavedScoreEl.textContent="前回BOSSスコア: -"; }
+}
+danSelect.onchange=loadSavedScore;
+
+// スタート
+document.getElementById('startBtn').onclick=()=>{
+  dan=Number(danSelect.value);
+  bossMode=false; bossStatusEl.textContent='';
+  const mode=document.getElementById('modeSelect').value;
+  startGame(dan,mode);
+};
+
+function startGame(dan,mode){
+  currentIndex=0; score=0; total=0; result.textContent=''; scoreEl.textContent='スコア: 0 / 0';
+  questions=Array.from({length:12},(_,i)=>i+1);
+  if(mode==='down') questions.reverse();
+  if(mode==='random') shuffle(questions);
+  questions=questions.slice(0,12); 
+  newQuestion();
+}
+
+function shuffle(arr){for(let i=arr.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[arr[i],arr[j]]=[arr[j],arr[i]];}}
+
+// 新しい問題
+function newQuestion(){
+  if(bossMode){
+    if(bossIndex>=bossQueue.length){ q.textContent="BOSSモードクリア！お疲れ様！"; result.textContent=''; bossStatusEl.textContent=''; saveBossScore(); return;}
+    const [bdan,bnum]=bossQueue[bossIndex];
+    q.textContent=`BOSS: ${bdan} × ${bnum} = ?`;
+    ans.value=''; ans.focus();
+  }else{
+    if(currentIndex>=questions.length){ q.textContent=`通常モード終了！Bossモード開始！`; result.textContent=''; prepareBossMode(); return; }
+    const b=questions[currentIndex]; q.textContent=`${dan} × ${b} = ?`; ans.value=''; ans.focus();
+  }
+}
+
+// 答え判定＆自動進行
+document.getElementById('checkBtn').onclick=()=>{
+  if(q.textContent.includes('終了')||q.textContent.includes('クリア')) return;
+  const userAns=Number(ans.value); if(ans.value==='') return;
+
+  if(bossMode){
+    const [bdan,bnum]=bossQueue[bossIndex]; const correct=bdan*bnum;
+    bossTotal++;
+    if(userAns===correct){ bossScore++; result.textContent='正解！'; result.className='correct'; bossIndex++; }
+    else{ result.textContent=`不正解… 正解は ${correct}`; result.className='wrong'; }
+    scoreEl.textContent=`BOSSスコア: ${bossScore} / ${bossTotal}`;
+    newQuestion();
+  }else{
+    const b=questions[currentIndex]; const correct=dan*b;
+    total++;
+    if(userAns===correct){ score++; result.textContent='正解！'; result.className='correct'; currentIndex++; }
+    else{ result.textContent=`不正解… 正解は ${correct}`; result.className='wrong'; }
+    scoreEl.textContent=`スコア: ${score} / ${total}`;
+    newQuestion();
+  }
+};
+
+// Bossモード準備
+function prepareBossMode(){
+  bossMode=true; bossIndex=0; bossScore=0; bossTotal=0;
+  bossStatusEl.textContent="BOSSモード開始！1〜12段連続！";
+  bossQueue=[];
+  for(let d=1;d<=12;d++){ for(let n=1;n<=12;n++){ bossQueue.push([d,n]); } }
+  shuffle(bossQueue);
+  newQuestion();
+}
+
+// 保存
+function saveScore(){
+  const transaction=db.transaction("scores","readwrite");
+  const store=transaction.objectStore("scores");
+  store.put({dan:dan,score:score,total:total});
+  savedScoreEl.textContent=`前回スコア: ${score} / ${total}`;
+}
+function saveBossScore(){
+  const transaction=db.transaction("boss","readwrite");
+  const store=transaction.objectStore("boss");
+  store.put({id:'boss',score:bossScore,total:bossTotal});
+  bossSavedScoreEl.textContent=`前回BOSSスコア: ${bossScore} / ${bossTotal}`;
+}
+</script>
+</body>
+</html>
